@@ -229,23 +229,52 @@ def evaluate_production_gates(env: dict[str, str] | None = None) -> list[dict[st
         }
     )
 
-    mysql_pw = source.get("MYSQL_PASSWORD") or source.get("MYSQLPASSWORD") or ""
-    mysql_url = source.get("MYSQL_URL") or source.get("DATABASE_URL") or ""
-    db_ok = (bool(mysql_pw) and not is_placeholder_value(mysql_pw)) or mysql_url.startswith(
-        ("mysql://", "mysql2://")
+    db_backend = source.get("DB_BACKEND", "auto").strip().lower()
+    supa_url = source.get("SUPABASE_URL", "").strip()
+    supa_key = source.get("SUPABASE_ANON_KEY", "").strip()
+    supa_service_key = source.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    using_supabase_db = db_backend == "supabase" or (
+        db_backend == "auto"
+        and not is_placeholder_value(supa_url)
+        and not is_placeholder_value(supa_service_key)
     )
-    gates.append(
-        {
-            "name": "MySQL credentials",
-            "ok": db_ok or not is_prod,
-            "critical": is_prod,
-            "message": (
-                "MySQL credentials or MYSQL_URL configured."
-                if db_ok
-                else "MySQL password/URL is missing or still a placeholder."
-            ),
-        }
-    )
+
+    if using_supabase_db:
+        supa_db_ok = (
+            supa_url.startswith("https://")
+            and not is_placeholder_value(supa_url)
+            and not is_placeholder_value(supa_service_key)
+        )
+        gates.append(
+            {
+                "name": "Supabase database credentials",
+                "ok": supa_db_ok or not is_prod,
+                "critical": is_prod,
+                "message": (
+                    "SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY configured for unified database mode."
+                    if supa_db_ok
+                    else "SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY is missing or a placeholder."
+                ),
+            }
+        )
+    else:
+        mysql_pw = source.get("MYSQL_PASSWORD") or source.get("MYSQLPASSWORD") or ""
+        mysql_url = source.get("MYSQL_URL") or source.get("DATABASE_URL") or ""
+        db_ok = (bool(mysql_pw) and not is_placeholder_value(mysql_pw)) or mysql_url.startswith(
+            ("mysql://", "mysql2://")
+        )
+        gates.append(
+            {
+                "name": "MySQL credentials",
+                "ok": db_ok or not is_prod,
+                "critical": is_prod,
+                "message": (
+                    "MySQL credentials or MYSQL_URL configured."
+                    if db_ok
+                    else "MySQL password/URL is missing or still a placeholder."
+                ),
+            }
+        )
 
     railway_domain = source.get("RAILWAY_PUBLIC_DOMAIN", "").strip()
     app_url = source.get("APP_BASE_URL", "").strip() or (
@@ -266,8 +295,6 @@ def evaluate_production_gates(env: dict[str, str] | None = None) -> list[dict[st
     )
 
     auth_provider = source.get("AUTH_PROVIDER", "auto").strip().lower()
-    supa_url = source.get("SUPABASE_URL", "").strip()
-    supa_key = source.get("SUPABASE_ANON_KEY", "").strip()
     supa_ok = (
         supa_url.startswith("https://")
         and not is_placeholder_value(supa_url)

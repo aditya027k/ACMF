@@ -11,11 +11,21 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 
 from dotenv import load_dotenv
-import mysql.connector
-from mysql.connector import Error, pooling
+try:
+    import mysql.connector
+    from mysql.connector import Error, pooling
+except ImportError:  # pragma: no cover - optional when running unified Supabase mode
+    mysql = None  # type: ignore[assignment]
+    Error = Exception  # type: ignore[misc,assignment]
+    pooling = None  # type: ignore[assignment]
 
 from context_manager import normalize_memory_text
-from security import sanitize_log_text, validate_memory_content, validate_session_title
+from security import (
+    is_placeholder_value,
+    sanitize_log_text,
+    validate_memory_content,
+    validate_session_title,
+)
 
 
 def _split_sql_statements(sql_text: str) -> list[str]:
@@ -70,8 +80,20 @@ class Database:
         )
 
     @classmethod
-    def from_environment(cls) -> "Database":
+    def from_environment(cls) -> Any:
         load_dotenv(Path(__file__).resolve().parent / ".env", override=False)
+        db_backend = os.getenv("DB_BACKEND", "auto").strip().lower()
+        supa_url = os.getenv("SUPABASE_URL", "").strip()
+        supa_service_key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+        if db_backend == "supabase" or (
+            db_backend == "auto"
+            and not is_placeholder_value(supa_url)
+            and not is_placeholder_value(supa_service_key)
+        ):
+            from supabase_db import SupabaseDatabase
+
+            return SupabaseDatabase.from_environment()
+
         skip_ddl = os.getenv("MYSQL_SKIP_DDL", "false").strip().lower() in {
             "1",
             "true",

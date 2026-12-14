@@ -94,17 +94,18 @@ class SecurityTests(unittest.TestCase):
         good_gates = evaluate_production_gates(
             {
                 "APP_ENV": "production",
+                "DB_BACKEND": "supabase",
                 "APP_SESSION_SECRET": "0123456789abcdef0123456789abcdef0123",
-                "MYSQL_PASSWORD": "strong-db-password",
                 "APP_BASE_URL": "https://acmf.up.railway.app",
                 "AUTH_PROVIDER": "supabase",
                 "SUPABASE_URL": "https://proj.supabase.co",
                 "SUPABASE_ANON_KEY": "sb_publishable_real_anon_key",
+                "SUPABASE_SERVICE_ROLE_KEY": "sb_secret_real_service_key",
                 "GOOGLE_OAUTH_ENABLED": "true",
             }
         )
         self.assertTrue(all(g["ok"] for g in good_gates))
-        self.assertNotIn("strong-db-password", repr(good_gates))
+        self.assertNotIn("sb_secret_real_service_key", repr(good_gates))
         self.assertNotIn("sb_publishable_real_anon_key", repr(good_gates))
 
 

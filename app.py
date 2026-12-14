@@ -1415,12 +1415,19 @@ def main() -> None:
         database = _get_database()
     except Exception as exc:
         _LOGGER.error("Database initialization failure: %s", exc)
-        st.error("Could not connect to or initialize MySQL.")
-        st.code(
-            "Check that MySQL Server is running and MYSQL_HOST, MYSQL_USER, "
-            "MYSQL_PASSWORD, and MYSQL_DATABASE are configured. "
-            "Connection details are hidden to protect credentials."
-        )
+        st.error("Could not connect to or initialize the application database.")
+        if "supabase" in str(exc).lower() or "supabase_schema.sql" in str(exc).lower():
+            st.code(
+                f"{exc}\n\n"
+                "Verify SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are set, and run "
+                "supabase_schema.sql once in Supabase Dashboard -> SQL Editor."
+            )
+        else:
+            st.code(
+                "Check your database settings (SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY for "
+                "unified Supabase mode, or MYSQL_HOST/USER/PASSWORD/DATABASE for MySQL). "
+                "Connection secrets are hidden to protect credentials."
+            )
         st.stop()
 
     auth_service = AuthService(database)

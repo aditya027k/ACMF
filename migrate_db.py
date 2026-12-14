@@ -16,6 +16,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--status", action="store_true", help="Show applied migrations.")
     parser.add_argument(
+        "--startup",
+        action="store_true",
+        help="Non-fatal startup check/migration hook for cloud deployment.",
+    )
+    parser.add_argument(
         "--check-prod",
         action="store_true",
         help="Validate production readiness and security gates without printing secrets.",
@@ -64,13 +69,27 @@ def main(argv: list[str] | None = None) -> int:
         if not args.confirm:
             print("Refusing rollback without --confirm.", file=sys.stderr)
             return 2
-        db.rollback_auth_migration(confirm=True)
-        print("Auth extension tables rolled back safely; existing users, chats, and memories preserved.")
+        if hasattr(db, "rollback_auth_migration"):
+            db.rollback_auth_migration(confirm=True)
+            print("Auth extension tables rolled back safely; existing users, chats, and memories preserved.")
+        else:
+            print("Rollback is only applicable to MySQL migrations.", file=sys.stderr)
+            return 2
         return 0
 
-    db.wait_until_ready()
-    db.initialize()
-    db.prune_expired_security_records()
+    try:
+        db.wait_until_ready()
+        db.initialize()
+        db.prune_expired_security_records()
+    except Exception as exc:
+        if args.startup:
+            print(f"Startup DB check deferred to UI: {exc}")
+            return 0
+        raise
+
+    if args.startup:
+        print("Startup DB initialization complete.")
+        return 0
 
     if args.status:
         rows = db.get_migration_status()
