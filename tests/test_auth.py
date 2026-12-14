@@ -1,7 +1,8 @@
+import os
 import unittest
 from unittest.mock import MagicMock, patch
 
-from auth_client import AuthConfig, AuthClientError, SupabaseAuthClient
+from auth_client import AuthConfig, AuthClientError, SupabaseAuthClient, load_auth_config
 from auth_service import AccountSuspendedError, AuthService, AuthServiceError
 from security import hash_password, hash_token, sign_value
 
@@ -50,6 +51,17 @@ class AuthTests(unittest.TestCase):
         cfg = _supabase_config(supabase_service_role_key="sb_secret_service_key")
         self.assertNotIn("sb_publishable_dummy_key", repr(cfg))
         self.assertNotIn("sb_secret_service_key", repr(cfg))
+
+    def test_load_auth_config_uses_railway_public_domain_fallback(self) -> None:
+        with patch("auth_client.load_dotenv"):
+            with patch.dict(
+                os.environ,
+                {"RAILWAY_PUBLIC_DOMAIN": "acmf-prod.up.railway.app"},
+                clear=True,
+            ):
+                cfg = load_auth_config()
+        self.assertEqual(cfg.app_base_url, "https://acmf-prod.up.railway.app")
+        self.assertEqual(cfg.redirect_url, "https://acmf-prod.up.railway.app")
 
     def test_local_registration_login_logout_and_failure(self) -> None:
         db = self._mock_db()

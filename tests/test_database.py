@@ -41,6 +41,39 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(db.config["time_zone"], "+00:00")
         self.assertTrue(db._skip_ddl)
 
+    def test_from_environment_supports_railway_mysql_vars_and_mysql_url(self) -> None:
+        with patch("database.load_dotenv"):
+            with patch.dict(
+                os.environ,
+                {
+                    "MYSQLHOST": "mysql.railway.internal",
+                    "MYSQLPORT": "3307",
+                    "MYSQLUSER": "railway",
+                    "MYSQLPASSWORD": "railway-secret-password",
+                    "MYSQLDATABASE": "railway_db",
+                },
+                clear=True,
+            ):
+                db_vars = Database.from_environment()
+            self.assertEqual(db_vars.config["host"], "mysql.railway.internal")
+            self.assertEqual(db_vars.config["port"], 3307)
+            self.assertEqual(db_vars.config["database"], "railway_db")
+            self.assertNotIn("railway-secret-password", repr(db_vars))
+
+            with patch.dict(
+                os.environ,
+                {
+                    "MYSQL_URL": "mysql://railuser:urlsecret@roundhouse.proxy.rlwy.net:44210/railway",
+                },
+                clear=True,
+            ):
+                db_url = Database.from_environment()
+            self.assertEqual(db_url.config["host"], "roundhouse.proxy.rlwy.net")
+            self.assertEqual(db_url.config["port"], 44210)
+            self.assertEqual(db_url.config["user"], "railuser")
+            self.assertEqual(db_url.config["database"], "railway")
+            self.assertNotIn("urlsecret", repr(db_url))
+
     def test_get_or_create_user_queries_before_inserting(self) -> None:
         db = Database("127.0.0.1", 3306, "root", "secret", "adaptive_context_db")
         with patch.object(db, "_execute", return_value=[{"user_id": 7}]) as execute:

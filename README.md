@@ -150,10 +150,18 @@ python migrate_db.py --rollback-auth --confirm
 streamlit run app.py --server.address 127.0.0.1 --server.port 8501
 ```
 
-### College Production Deployment (HTTPS Required)
-Streamlit should **not** be exposed directly to the public internet without TLS. Deploy behind a reverse proxy (Nginx, Caddy, IIS, or cloud load balancer) terminating HTTPS:
-1. Set `APP_BASE_URL=https://acmf.yourcollege.edu` and `SUPABASE_REDIRECT_URL=https://acmf.yourcollege.edu` in `.env` (this automatically sets `Secure` on session/PKCE cookies).
-2. Set a strong random `APP_SESSION_SECRET` in `.env`.
-3. Configure `MYSQL_USER=acmf_app`, `MYSQL_SKIP_DDL=true`, and `MYSQL_SSL_CA` if MySQL runs on a separate host.
-4. Bind Streamlit to loopback (`--server.address 127.0.0.1 --server.port 8501`) and forward HTTPS traffic (with WebSocket upgrade headers for `/_stcore/stream`) from your TLS reverse proxy.
-5. Set `ACCESS_MODE=invite_only` or `invite_or_approval` and `ALLOWED_EMAIL_DOMAINS=yourcollege.edu`.
+### College Production Deployment (Railway & HTTPS)
+
+Railway deployment files (`railway.json`, `Procfile`, `.python-version`, and `.env.railway.example`) are included in the repository:
+
+1. Push the repository to GitHub (`.env` and `.env.local` are excluded by `.gitignore`).
+2. Create a Railway project from your GitHub repo (`aditya027k/ACMF`) and add a **MySQL** service in the same Railway project.
+3. Open your Railway web service **Variables** tab and copy the template from [`.env.railway.example`](.env.railway.example):
+   - MySQL variables automatically bind via `${{MySQL.MYSQLHOST}}`, `${{MySQL.MYSQLPORT}}`, `${{MySQL.MYSQLUSER}}`, `${{MySQL.MYSQLPASSWORD}}`, `${{MySQL.MYSQLDATABASE}}` (or Railway's `MYSQLHOST` / `MYSQL_URL` fallback).
+   - Set `APP_BASE_URL=https://${{RAILWAY_PUBLIC_DOMAIN}}` and `SUPABASE_REDIRECT_URL=https://${{RAILWAY_PUBLIC_DOMAIN}}` (automatically enables `; Secure` cookies).
+   - Add your `APP_SESSION_SECRET`, `LLM_API_KEY`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `ADMIN_EMAILS`, and `GOOGLE_OAUTH_ENABLED`.
+4. In **Supabase Dashboard -> Authentication -> URL Configuration**, set **Site URL** and **Redirect URLs** to `https://<your-railway-domain>.up.railway.app`.
+5. Railway uses `railway.json` to run `python migrate_db.py` non-destructively on startup and launch Streamlit on `0.0.0.0:$PORT` with healthcheck `/_stcore/health`.
+
+### Self-Hosted Reverse Proxy (Nginx / Caddy / IIS)
+If deploying on your own VM instead of Railway, bind Streamlit to loopback (`--server.address 127.0.0.1 --server.port 8501`) and terminate TLS at your reverse proxy (forwarding WebSocket upgrades for `/_stcore/stream`). Set `APP_BASE_URL=https://...`, `APP_SESSION_SECRET`, `MYSQL_USER=acmf_app`, `MYSQL_SKIP_DDL=true`, and `MYSQL_SSL_CA` if MySQL runs remotely.

@@ -88,8 +88,10 @@ def load_auth_config() -> AuthConfig:
         access_mode = "invite_or_approval"
 
     supabase_url = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
-    app_base_url = os.getenv("APP_BASE_URL", _DEFAULT_APP_URL).strip().rstrip("/") or _DEFAULT_APP_URL
-    redirect_url = os.getenv("SUPABASE_REDIRECT_URL", app_base_url).strip() or app_base_url
+    railway_domain = os.getenv("RAILWAY_PUBLIC_DOMAIN", "").strip()
+    default_app_url = f"https://{railway_domain}" if railway_domain else _DEFAULT_APP_URL
+    app_base_url = os.getenv("APP_BASE_URL", "").strip().rstrip("/") or default_app_url
+    redirect_url = os.getenv("SUPABASE_REDIRECT_URL", "").strip() or app_base_url
     admin_student_policy = os.getenv("ADMIN_STUDENT_LOGIN_POLICY", "reject").strip().lower()
     if admin_student_policy not in {"reject", "redirect_admin"}:
         admin_student_policy = "reject"

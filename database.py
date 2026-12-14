@@ -7,6 +7,7 @@ import os
 import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlparse
 
 from dotenv import load_dotenv
 import mysql.connector
@@ -70,27 +71,54 @@ class Database:
     @classmethod
     def from_environment(cls) -> "Database":
         load_dotenv(Path(__file__).resolve().parent / ".env", override=False)
-        raw_port = os.getenv("MYSQL_PORT", "3306").strip() or "3306"
-        try:
-            port = int(raw_port)
-        except ValueError as exc:
-            raise ValueError("MYSQL_PORT must be a valid integer.") from exc
-        if not 1 <= port <= 65535:
-            raise ValueError("MYSQL_PORT must be between 1 and 65535.")
         skip_ddl = os.getenv("MYSQL_SKIP_DDL", "false").strip().lower() in {
             "1",
             "true",
             "yes",
             "on",
         }
+        ssl_ca = os.getenv("MYSQL_SSL_CA", "").strip()
+
+        host = os.getenv("MYSQL_HOST", "").strip() or os.getenv("MYSQLHOST", "").strip()
+        raw_port = os.getenv("MYSQL_PORT", "").strip() or os.getenv("MYSQLPORT", "").strip()
+        user = os.getenv("MYSQL_USER", "").strip() or os.getenv("MYSQLUSER", "").strip()
+        password = os.getenv("MYSQL_PASSWORD")
+        if password is None:
+            password = os.getenv("MYSQLPASSWORD")
+        database = (
+            os.getenv("MYSQL_DATABASE", "").strip()
+            or os.getenv("MYSQLDATABASE", "").strip()
+        )
+
+        # Support Railway / cloud MYSQL_URL (mysql://user:pass@host:port/db) when individual vars are omitted.
+        mysql_url = os.getenv("MYSQL_URL", "").strip() or os.getenv("DATABASE_URL", "").strip()
+        if mysql_url.startswith(("mysql://", "mysql2://")) and not host:
+            parsed = urlparse(mysql_url)
+            host = parsed.hostname or host
+            if not raw_port and parsed.port:
+                raw_port = str(parsed.port)
+            if not user and parsed.username:
+                user = unquote(parsed.username)
+            if password is None and parsed.password is not None:
+                password = unquote(parsed.password)
+            if not database and parsed.path:
+                database = parsed.path.lstrip("/")
+
+        raw_port = raw_port or "3306"
+        try:
+            port = int(raw_port)
+        except ValueError as exc:
+            raise ValueError("MYSQL_PORT must be a valid integer.") from exc
+        if not 1 <= port <= 65535:
+            raise ValueError("MYSQL_PORT must be between 1 and 65535.")
+
         return cls(
-            host=os.getenv("MYSQL_HOST", "127.0.0.1").strip() or "127.0.0.1",
+            host=host or "127.0.0.1",
             port=port,
-            user=os.getenv("MYSQL_USER", "root").strip() or "root",
-            password=os.getenv("MYSQL_PASSWORD", ""),
-            database=os.getenv("MYSQL_DATABASE", "adaptive_context_db").strip()
-            or "adaptive_context_db",
-            ssl_ca=os.getenv("MYSQL_SSL_CA", "").strip(),
+            user=user or "root",
+            password=password or "",
+            database=database or "adaptive_context_db",
+            ssl_ca=ssl_ca,
             skip_ddl=skip_ddl,
         )
 
