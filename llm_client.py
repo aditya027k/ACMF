@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -18,7 +20,38 @@ from security import get_logger, is_placeholder_value, sanitize_log_text
 
 _LOGGER = get_logger("acmf.llm_client")
 DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
-DEFAULT_MODEL = "gemini-2.5-flash"
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
+
+
+def _normalize_base_url(raw_url: str) -> str:
+    """Normalize an OpenAI-compatible base URL and repair common Gemini path mistakes."""
+    cleaned = (raw_url or "").strip() or DEFAULT_BASE_URL
+    parsed = urllib.parse.urlsplit(cleaned)
+    if parsed.scheme and parsed.netloc:
+        path = parsed.path.rstrip("/")
+        lower_path = path.lower()
+        for suffix in ("/chat/completions", "/models"):
+            if lower_path.endswith(suffix):
+                path = path[: -len(suffix)].rstrip("/")
+                lower_path = path.lower()
+                break
+        if "generativelanguage.googleapis.com" in parsed.netloc.lower():
+            if not path or lower_path in {"/v1", "/v1beta"}:
+                path = "/v1beta/openai"
+            elif lower_path == "/openai":
+                path = "/v1beta/openai"
+        return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, path, "", "")).rstrip("/")
+    return cleaned.rstrip("/")
+
+
+def _sanitize_url_for_log(url: str) -> str:
+    """Strip query/fragment parameters before logging a request URL."""
+    parsed = urllib.parse.urlsplit(str(url or ""))
+    if parsed.scheme and parsed.netloc:
+        safe = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))
+    else:
+        safe = str(url or "")
+    return sanitize_log_text(safe)
 
 
 def _int_env(name: str, default: int, minimum: int, maximum: int) -> int:
@@ -38,7 +71,7 @@ def _load_settings() -> tuple[str, str, str]:
     api_key = "" if is_placeholder_value(raw_key) else raw_key
     return (
         api_key,
-        os.getenv("LLM_BASE_URL", DEFAULT_BASE_URL).strip().rstrip("/") or DEFAULT_BASE_URL.rstrip("/"),
+        _normalize_base_url(os.getenv("LLM_BASE_URL", DEFAULT_BASE_URL)),
         os.getenv("LLM_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL,
     )
 
@@ -73,10 +106,38 @@ def get_configured_provider_info() -> dict[str, Any]:
 
 
 def _endpoint(base_url: str, path: str) -> str:
+    normalized = _normalize_base_url(base_url)
     suffix = f"/{path.lstrip('/')}"
-    if base_url.lower().endswith(suffix.lower()):
-        return base_url
-    return f"{base_url}{suffix}"
+    if normalized.lower().endswith(suffix.lower()):
+        return normalized
+    return f"{normalized}{suffix}"
+
+
+def _extract_model_not_found_hint(body: str) -> str | None:
+    """Return a safe, non-sensitive hint if the JSON error indicates model deprecation."""
+    try:
+        parsed = json.loads(body)
+    except (TypeError, ValueError):
+        return None
+    if isinstance(parsed, list) and parsed:
+        parsed = parsed[0]
+    if not isinstance(parsed, dict):
+        return None
+    err = parsed.get("error") if isinstance(parsed.get("error"), dict) else parsed
+    msg = str(err.get("message") or "")
+    lowered = msg.lower()
+    if "no longer available to new users" in lowered:
+        suggested = re.findall(r"(?:models/)?(gemini-[a-z0-9.\-]+)", msg, flags=re.IGNORECASE)
+        replacement = next((m for m in suggested if m != suggested[0]), None) if len(suggested) >= 2 else None
+        if replacement:
+            return (
+                "The configured model is no longer available to new API users. "
+                f"Update LLM_MODEL to '{replacement}'."
+            )
+        return "The configured model is no longer available to new API users. Update LLM_MODEL."
+    if "not found for api version" in lowered or "is not supported" in lowered:
+        return "The configured model is not available on this endpoint. Update LLM_MODEL."
+    return None
 
 
 def _format_http_error(status: int, body: str, headers: Any) -> str:
@@ -114,6 +175,9 @@ def _format_http_error(status: int, body: str, headers: Any) -> str:
             "Check API key permissions, billing, and endpoint access."
         )
     if status == 404:
+        model_hint = _extract_model_not_found_hint(body)
+        if model_hint:
+            return f"HTTP 404: {model_hint}"
         return (
             "HTTP 404: The LLM API endpoint or model was not found. "
             "Check LLM_BASE_URL and LLM_MODEL."
@@ -179,12 +243,14 @@ def _authorized_request(
     method: str,
     payload: dict[str, Any] | None = None,
 ) -> urllib.request.Request:
+    target_url = _endpoint(base_url, path)
+    _LOGGER.info("LLM API request method=%s url=%s", method.upper(), _sanitize_url_for_log(target_url))
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     headers = {"Authorization": f"Bearer {api_key}"}
     if data is not None:
         headers["Content-Type"] = "application/json"
     return urllib.request.Request(
-        _endpoint(base_url, path), data=data, headers=headers, method=method
+        target_url, data=data, headers=headers, method=method
     )
 
 
@@ -414,6 +480,8 @@ def diagnose_api() -> list[dict[str, Any]]:
             "name": "Models endpoint",
             "ok": models_ok,
             "status": models_status,
+            "method": "GET",
+            "url": _sanitize_url_for_log(models_request.full_url),
             "message": models_message,
             "provider": provider_name,
             "model": model,
@@ -422,6 +490,8 @@ def diagnose_api() -> list[dict[str, Any]]:
             "name": "Minimal chat request",
             "ok": chat_ok,
             "status": chat_status,
+            "method": "POST",
+            "url": _sanitize_url_for_log(chat_request.full_url),
             "message": chat_message,
             "provider": provider_name,
             "model": model,

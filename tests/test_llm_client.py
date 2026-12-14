@@ -286,6 +286,108 @@ class LlmClientTests(unittest.TestCase):
         self.assertNotIn("secret raw", repr(summary))
         self.assertNotIn("Authorization", repr(summary))
 
+    def test_gemini_base_url_normalization_and_sanitized_request_logging(self) -> None:
+        for bad_base in (
+            "https://generativelanguage.googleapis.com/v1beta/openai/models",
+            "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            "https://generativelanguage.googleapis.com/v1beta/",
+        ):
+            responses = [
+                FakeResponse({"data": [{"id": "models/gemini-3.5-flash-lite"}]}),
+                FakeResponse({"choices": [{"message": {"content": "OK"}}]}),
+            ]
+            with self.subTest(bad_base=bad_base):
+                with patch.dict(
+                    os.environ,
+                    {
+                        "LLM_API_KEY": "gemini-secret-key",
+                        "LLM_BASE_URL": bad_base,
+                        "LLM_MODEL": "gemini-3.5-flash-lite",
+                    },
+                    clear=False,
+                ):
+                    with patch("llm_client.urllib.request.urlopen", side_effect=responses) as urlopen:
+                        with self.assertLogs("acmf.llm_client", level="INFO") as logs:
+                            diagnostics = diagnose_api()
+                self.assertEqual(
+                    urlopen.call_args_list[0].args[0].full_url,
+                    "https://generativelanguage.googleapis.com/v1beta/openai/models",
+                )
+                self.assertEqual(
+                    urlopen.call_args_list[1].args[0].full_url,
+                    "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                )
+                self.assertTrue(all(d["ok"] for d in diagnostics))
+                self.assertEqual(diagnostics[0]["method"], "GET")
+                self.assertEqual(diagnostics[1]["method"], "POST")
+                joined_logs = "\n".join(logs.output)
+                self.assertIn("method=GET url=https://generativelanguage.googleapis.com/v1beta/openai/models", joined_logs)
+                self.assertIn(
+                    "method=POST url=https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                    joined_logs,
+                )
+                self.assertNotIn("gemini-secret-key", joined_logs)
+                self.assertNotIn("Authorization", joined_logs)
+
+    def test_gemini_404_deprecated_model_reports_actionable_hint_and_no_fake_success(self) -> None:
+        models_ok = FakeResponse({"data": [{"id": "models/gemini-2.5-flash"}] * 70})
+        gemini_404_body = json.dumps([
+            {
+                "error": {
+                    "code": 404,
+                    "message": (
+                        "This model models/gemini-2.5-flash is no longer available to new users. "
+                        "Please update your code to use models/gemini-3.5-flash-lite for the latest features."
+                    ),
+                    "status": "NOT_FOUND",
+                }
+            }
+        ]).encode("utf-8")
+        chat_404 = urllib.error.HTTPError(
+            "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            404,
+            "Not Found",
+            {},
+            io.BytesIO(gemini_404_body),
+        )
+        with patch.dict(
+            os.environ,
+            {
+                "LLM_API_KEY": "gemini-secret-key",
+                "LLM_BASE_URL": DEFAULT_BASE_URL,
+                "LLM_MODEL": "gemini-2.5-flash",
+            },
+            clear=False,
+        ):
+            with patch("llm_client.urllib.request.urlopen", side_effect=[models_ok, chat_404]) as urlopen:
+                diagnostics = diagnose_api()
+
+            chat_req = urlopen.call_args_list[1].args[0]
+            self.assertEqual(
+                chat_req.full_url,
+                "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            )
+            self.assertEqual(json.loads(chat_req.data)["model"], "gemini-2.5-flash")
+            self.assertTrue(diagnostics[0]["ok"])
+            self.assertFalse(diagnostics[1]["ok"])
+            self.assertEqual(diagnostics[1]["status"], 404)
+            self.assertIn("no longer available", diagnostics[1]["message"])
+            self.assertIn("gemini-3.5-flash-lite", diagnostics[1]["message"])
+
+            chat_404_again = urllib.error.HTTPError(
+                "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                404,
+                "Not Found",
+                {},
+                io.BytesIO(gemini_404_body),
+            )
+            with patch("llm_client.urllib.request.urlopen", side_effect=chat_404_again):
+                result = generate_response_with_metadata("Hello", [])
+            self.assertFalse(result["api_used"])
+            self.assertTrue(result["fallback_used"])
+            self.assertEqual(result["status"], "api_fallback")
+            self.assertIn("gemini-3.5-flash-lite", result["error"])
+
 
 if __name__ == "__main__":
     unittest.main()
