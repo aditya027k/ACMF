@@ -42,10 +42,20 @@ pip check
 
 ## 2. Unified Supabase Setup (Auth + Database in One Place)
 
-### Step A: Create Tables & RLS in Supabase SQL Editor
-1. Open your **Supabase Dashboard -> SQL Editor -> New Query**.
-2. Paste the entire contents of [`supabase_schema.sql`](supabase_schema.sql) and click **Run**.
-   This creates all 12 tables (`users`, `chat_sessions`, `messages`, `memories`, `user_identities`, `local_credentials`, `auth_sessions`, `oauth_pkce_flows`, `college_invites`, `password_reset_tokens`, `audit_logs`, `rate_limit_events`) and enables **Row Level Security (RLS)** on all of them.
+### Step A: Push Schema & Enable RLS (via Supabase CLI or SQL Editor)
+The repository is already initialized for the Supabase CLI ([`supabase/config.jsonc`](supabase/config.jsonc) and [`supabase/migrations/20261214220709_acmf_initial_schema.sql`](supabase/migrations/20261214220709_acmf_initial_schema.sql)).
+
+- **Option 1 — Supabase CLI (`supabase` v3.6.0+)**:
+  ```powershell
+  supabase login
+  supabase link --project-ref <YOUR_PROJECT_REF>
+  supabase db push
+  ```
+- **Option 2 — Supabase Dashboard SQL Editor**:
+  1. Open your **Supabase Dashboard -> SQL Editor -> New Query**.
+  2. Paste the entire contents of [`supabase_schema.sql`](supabase_schema.sql) and click **Run**.
+
+Either option creates all 12 tables (`users`, `chat_sessions`, `messages`, `memories`, `user_identities`, `local_credentials`, `auth_sessions`, `oauth_pkce_flows`, `college_invites`, `password_reset_tokens`, `audit_logs`, `rate_limit_events`) and enables **Row Level Security (RLS)** on all of them.
 
 ### Step B: Supabase Auth Settings
 1. **Project API Keys (`Project Settings -> API`)**:
