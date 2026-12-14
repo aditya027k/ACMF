@@ -182,15 +182,132 @@ def generate_pkce_pair() -> tuple[str, str]:
     return verifier, challenge
 
 
+def is_placeholder_value(value: str | None) -> bool:
+    """Return True if an env value is blank or an unreplaced template placeholder."""
+    cleaned = (value or "").strip()
+    if not cleaned:
+        return True
+    lowered = cleaned.lower()
+    return (
+        (cleaned.startswith("<") and cleaned.endswith(">"))
+        or lowered.startswith("replace-with-")
+        or lowered.startswith("your-")
+    )
+
+
 def get_session_secret() -> str:
     """Return APP_SESSION_SECRET or an ephemeral per-process secret for local runs."""
     global _EPHEMERAL_SESSION_SECRET
     configured = os.getenv("APP_SESSION_SECRET", "").strip()
-    if configured:
+    if configured and not is_placeholder_value(configured):
         return configured
     if _EPHEMERAL_SESSION_SECRET is None:
         _EPHEMERAL_SESSION_SECRET = secrets.token_urlsafe(32)
     return _EPHEMERAL_SESSION_SECRET
+
+
+def evaluate_production_gates(env: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    """Evaluate production readiness and security gates without exposing secret values."""
+    source = env if env is not None else os.environ
+    app_env = source.get("APP_ENV", "development").strip().lower()
+    is_prod = app_env == "production"
+
+    gates: list[dict[str, Any]] = []
+
+    session_secret = source.get("APP_SESSION_SECRET", "").strip()
+    secret_ok = not is_placeholder_value(session_secret) and len(session_secret) >= 32
+    gates.append(
+        {
+            "name": "Session signing secret",
+            "ok": secret_ok or not is_prod,
+            "critical": is_prod,
+            "message": (
+                "APP_SESSION_SECRET is configured with >= 32 characters."
+                if secret_ok
+                else "APP_SESSION_SECRET is missing, placeholder, or shorter than 32 characters."
+            ),
+        }
+    )
+
+    mysql_pw = source.get("MYSQL_PASSWORD") or source.get("MYSQLPASSWORD") or ""
+    mysql_url = source.get("MYSQL_URL") or source.get("DATABASE_URL") or ""
+    db_ok = (bool(mysql_pw) and not is_placeholder_value(mysql_pw)) or mysql_url.startswith(
+        ("mysql://", "mysql2://")
+    )
+    gates.append(
+        {
+            "name": "MySQL credentials",
+            "ok": db_ok or not is_prod,
+            "critical": is_prod,
+            "message": (
+                "MySQL credentials or MYSQL_URL configured."
+                if db_ok
+                else "MySQL password/URL is missing or still a placeholder."
+            ),
+        }
+    )
+
+    railway_domain = source.get("RAILWAY_PUBLIC_DOMAIN", "").strip()
+    app_url = source.get("APP_BASE_URL", "").strip() or (
+        f"https://{railway_domain}" if railway_domain else "http://localhost:8501"
+    )
+    https_ok = app_url.lower().startswith("https://")
+    gates.append(
+        {
+            "name": "HTTPS public origin",
+            "ok": https_ok or not is_prod,
+            "critical": is_prod,
+            "message": (
+                f"APP_BASE_URL uses HTTPS ({app_url})."
+                if https_ok
+                else "APP_BASE_URL does not use https:// in production."
+            ),
+        }
+    )
+
+    auth_provider = source.get("AUTH_PROVIDER", "auto").strip().lower()
+    supa_url = source.get("SUPABASE_URL", "").strip()
+    supa_key = source.get("SUPABASE_ANON_KEY", "").strip()
+    supa_ok = (
+        supa_url.startswith("https://")
+        and not is_placeholder_value(supa_url)
+        and not is_placeholder_value(supa_key)
+    )
+    if auth_provider == "supabase" or (auth_provider == "auto" and is_prod):
+        gates.append(
+            {
+                "name": "Supabase Auth configuration",
+                "ok": supa_ok,
+                "critical": auth_provider == "supabase",
+                "message": (
+                    "Supabase HTTPS URL and anon key configured."
+                    if supa_ok
+                    else "Supabase Auth is not configured (local scrypt fallback will be used unless set)."
+                ),
+            }
+        )
+
+    google_enabled = source.get("GOOGLE_OAUTH_ENABLED", "false").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    if google_enabled:
+        gates.append(
+            {
+                "name": "Google OAuth prerequisites",
+                "ok": supa_ok and (https_ok or not is_prod),
+                "critical": True,
+                "message": (
+                    "Google OAuth prerequisites satisfied."
+                    if (supa_ok and (https_ok or not is_prod))
+                    else "GOOGLE_OAUTH_ENABLED=true requires valid SUPABASE_URL, SUPABASE_ANON_KEY, and HTTPS in production."
+                ),
+            }
+        )
+
+    return gates
 
 
 def sign_value(value: str, secret: str | None = None) -> str:

@@ -11,11 +11,12 @@ from urllib.parse import urlencode
 from dotenv import load_dotenv
 import requests
 
-from security import get_logger, sanitize_log_text
+from security import get_logger, is_placeholder_value, sanitize_log_text
 
 
 _LOGGER = get_logger("acmf.auth_client")
 _DEFAULT_APP_URL = "http://localhost:8501"
+_SHARED_HTTP = requests.Session()
 
 
 @dataclass(frozen=True)
@@ -87,7 +88,13 @@ def load_auth_config() -> AuthConfig:
     if access_mode not in {"invite_or_approval", "invite_only", "approval_required"}:
         access_mode = "invite_or_approval"
 
-    supabase_url = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
+    raw_supabase_url = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
+    supabase_url = "" if is_placeholder_value(raw_supabase_url) else raw_supabase_url
+    raw_anon_key = os.getenv("SUPABASE_ANON_KEY", "").strip()
+    supabase_anon_key = "" if is_placeholder_value(raw_anon_key) else raw_anon_key
+    raw_service_key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    supabase_service_key = "" if is_placeholder_value(raw_service_key) else raw_service_key
+
     railway_domain = os.getenv("RAILWAY_PUBLIC_DOMAIN", "").strip()
     default_app_url = f"https://{railway_domain}" if railway_domain else _DEFAULT_APP_URL
     app_base_url = os.getenv("APP_BASE_URL", "").strip().rstrip("/") or default_app_url
@@ -99,8 +106,8 @@ def load_auth_config() -> AuthConfig:
     return AuthConfig(
         auth_provider=raw_provider,
         supabase_url=supabase_url,
-        supabase_anon_key=os.getenv("SUPABASE_ANON_KEY", "").strip(),
-        supabase_service_role_key=os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip(),
+        supabase_anon_key=supabase_anon_key,
+        supabase_service_role_key=supabase_service_key,
         app_base_url=app_base_url,
         redirect_url=redirect_url,
         google_oauth_enabled=_parse_bool(os.getenv("GOOGLE_OAUTH_ENABLED"), default=False),
@@ -153,6 +160,7 @@ class SupabaseAuthClient:
         self.base_url = supabase_url.rstrip("/")
         self.anon_key = anon_key
         self.service_role_key = service_role_key
+        self._http = _SHARED_HTTP
 
     def _request(
         self,
@@ -179,7 +187,7 @@ class SupabaseAuthClient:
 
         url = f"{self.base_url}/auth/v1/{path.lstrip('/')}"
         try:
-            response = requests.request(
+            response = self._http.request(
                 method=method,
                 url=url,
                 headers=headers,

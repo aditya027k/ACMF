@@ -23,7 +23,7 @@ from llm_client import (
     get_configured_provider_info,
     summarize_api_diagnostics,
 )
-from security import get_logger, sign_value, verify_signed_value
+from security import evaluate_production_gates, get_logger, sign_value, verify_signed_value
 
 
 _LOGGER = get_logger("acmf.app")
@@ -470,7 +470,16 @@ def _show_context_report(
 def _show_evaluation_dashboard(messages: list[dict[str, Any]]) -> None:
     turn_rows: list[dict[str, Any]] = []
     turn_number = 0
-    for message in messages:
+    visible_messages = messages
+    if len(messages) > 40:
+        show_all = st.checkbox(
+            f"Show all {len(messages)} messages (recent 40 shown by default for speed)",
+            key=f"show_all_{active_chat_id}",
+        )
+        if not show_all:
+            visible_messages = messages[-40:]
+
+    for message in visible_messages:
         if message.get("role") != "assistant":
             continue
         metadata = _decode_metadata(message.get("context_metadata"))
@@ -543,13 +552,14 @@ def _show_evaluation_dashboard(messages: list[dict[str, Any]]) -> None:
         row2[2].metric("Token Savings", _format_savings(latest["Savings %"]))
         row2[3].metric("LLM Provider", latest["Provider"], delta=latest["Status"], delta_color="off")
 
+        recent_rows = turn_rows[-25:]
         chart_rows = [
             {
                 "Turn": f"Turn {row['Turn']}",
                 "Adaptive Context": row["Adaptive tokens"],
                 "Full History": row["Full-history tokens"],
             }
-            for row in turn_rows
+            for row in recent_rows
         ]
         st.markdown("**Token comparison across conversation turns**")
         st.bar_chart(chart_rows, x="Turn", y=["Adaptive Context", "Full History"])
@@ -568,7 +578,7 @@ def _show_evaluation_dashboard(messages: list[dict[str, Any]]) -> None:
                 "Provider": row["Provider"],
                 "Status": row["Status"],
             }
-            for row in turn_rows
+            for row in recent_rows
         ]
         st.dataframe(display_rows, hide_index=True, width="stretch")
 
@@ -1290,7 +1300,16 @@ def _render_student_chat(
         )
         st.caption("Example: What should I know about the weather for PIN 412213?")
 
-    for message in messages:
+    visible_messages = messages
+    if len(messages) > 40:
+        show_all = st.checkbox(
+            f"Show all {len(messages)} messages (recent 40 shown by default for speed)",
+            key=f"show_all_{active_chat_id}",
+        )
+        if not show_all:
+            visible_messages = messages[-40:]
+
+    for message in visible_messages:
         role = message["role"] if message["role"] in {"user", "assistant"} else "assistant"
         with st.chat_message(role):
             st.markdown(message["content"])
@@ -1368,7 +1387,30 @@ def _render_student_chat(
         st.rerun()
 
 
+def _check_startup_gates() -> None:
+    """Log production gate warnings and enforce strict gate failure if configured."""
+    import os
+
+    if os.getenv("APP_ENV", "development").strip().lower() != "production":
+        return
+    gates = evaluate_production_gates()
+    critical_failures = [g for g in gates if not g["ok"] and g["critical"]]
+    for gate in critical_failures:
+        _LOGGER.error("Production gate failed [%s]: %s", gate["name"], gate["message"])
+    if critical_failures and os.getenv("STRICT_PRODUCTION_GATES", "false").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }:
+        st.error("Application blocked by failed production security gates.")
+        for gate in critical_failures:
+            st.warning(f"{gate['name']}: {gate['message']}")
+        st.stop()
+
+
 def main() -> None:
+    _check_startup_gates()
     try:
         database = _get_database()
     except Exception as exc:

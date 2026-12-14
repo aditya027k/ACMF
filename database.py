@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
@@ -38,7 +39,7 @@ class Database:
         user: str,
         password: str,
         database: str,
-        pool_size: int = 4,
+        pool_size: int = 2,
         ssl_ca: str = "",
         skip_ddl: bool = False,
     ) -> None:
@@ -112,15 +113,37 @@ class Database:
         if not 1 <= port <= 65535:
             raise ValueError("MYSQL_PORT must be between 1 and 65535.")
 
+        raw_pool = os.getenv("MYSQL_POOL_SIZE", "2").strip() or "2"
+        try:
+            pool_size = max(1, min(10, int(raw_pool)))
+        except ValueError:
+            pool_size = 2
+
         return cls(
             host=host or "127.0.0.1",
             port=port,
             user=user or "root",
             password=password or "",
             database=database or "adaptive_context_db",
+            pool_size=pool_size,
             ssl_ca=ssl_ca,
             skip_ddl=skip_ddl,
         )
+
+    def wait_until_ready(self, max_attempts: int = 6, delay_seconds: float = 2.0) -> None:
+        """Wait briefly for MySQL container readiness during cloud cold starts."""
+        last_error: Exception | None = None
+        for attempt in range(max(1, int(max_attempts))):
+            try:
+                conn = self._connect(include_database=self._skip_ddl)
+                conn.close()
+                return
+            except Error as exc:
+                last_error = exc
+                if attempt + 1 < max_attempts:
+                    time.sleep(max(0.1, float(delay_seconds)))
+        if last_error is not None:
+            raise last_error
 
     def _connect(self, include_database: bool = True) -> Any:
         config = dict(self.config)
@@ -294,30 +317,40 @@ class Database:
         fetch: bool = False,
         many: bool = False,
     ) -> list[dict[str, Any]] | int:
-        connection = self._connect()
-        try:
-            if hasattr(connection, "is_connected") and not connection.is_connected():
-                connection.reconnect(attempts=1, delay=0)
-            cursor = connection.cursor(dictionary=True)
-            if many:
-                cursor.executemany(sql, params)
-            else:
-                cursor.execute(sql, params)
-            result: list[dict[str, Any]] | int
-            if fetch:
-                result = cursor.fetchall()
-            elif many:
-                result = cursor.rowcount
-            else:
-                result = cursor.lastrowid if cursor.lastrowid else cursor.rowcount
-            connection.commit()
-            cursor.close()
-            return result
-        except Error:
-            connection.rollback()
-            raise
-        finally:
-            connection.close()
+        for attempt in range(2):
+            connection = self._connect()
+            try:
+                if hasattr(connection, "is_connected") and not connection.is_connected():
+                    connection.reconnect(attempts=1, delay=0)
+                cursor = connection.cursor(dictionary=True)
+                if many:
+                    cursor.executemany(sql, params)
+                else:
+                    cursor.execute(sql, params)
+                result: list[dict[str, Any]] | int
+                if fetch:
+                    result = cursor.fetchall()
+                elif many:
+                    result = cursor.rowcount
+                else:
+                    result = cursor.lastrowid if cursor.lastrowid else cursor.rowcount
+                connection.commit()
+                cursor.close()
+                return result
+            except Error as exc:
+                try:
+                    connection.rollback()
+                except Error:
+                    pass
+                if attempt == 0 and getattr(exc, "errno", None) in {2006, 2013, 2055}:
+                    continue
+                raise
+            finally:
+                try:
+                    connection.close()
+                except Error:
+                    pass
+        raise RuntimeError("Database execution failed after reconnect attempt.")
 
     # ---------- Legacy compatibility helper (no longer exposed in UI) ----------
 
@@ -466,6 +499,7 @@ class Database:
     def validate_auth_session(self, token_hash: str) -> dict[str, Any] | None:
         rows = self._execute(
             "SELECT s.auth_session_id, s.user_id, s.auth_provider, s.expires_at, "
+            "TIMESTAMPDIFF(SECOND, s.last_seen_at, CURRENT_TIMESTAMP) AS idle_seconds, "
             "u.username, u.email, u.display_name, u.role, u.approval_status "
             "FROM auth_sessions s "
             "JOIN users u ON u.user_id = s.user_id "
@@ -476,11 +510,34 @@ class Database:
         )
         if not rows:
             return None
-        self._execute(
-            "UPDATE auth_sessions SET last_seen_at = CURRENT_TIMESTAMP WHERE auth_session_id = %s",
-            (rows[0]["auth_session_id"],),
-        )
-        return rows[0]
+        row = rows[0]
+        idle_seconds = row.get("idle_seconds")
+        if idle_seconds is None or int(idle_seconds) >= 300:
+            self._execute(
+                "UPDATE auth_sessions SET last_seen_at = CURRENT_TIMESTAMP WHERE auth_session_id = %s",
+                (row["auth_session_id"],),
+            )
+        return row
+
+    def prune_expired_security_records(self) -> None:
+        """Keep auth/rate-limit tables compact for low-memory environments."""
+        try:
+            self._execute(
+                "DELETE FROM oauth_pkce_flows WHERE expires_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 DAY)"
+            )
+            self._execute(
+                "DELETE FROM password_reset_tokens WHERE expires_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 DAY)"
+            )
+            self._execute(
+                "DELETE FROM rate_limit_events WHERE created_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 HOUR)"
+            )
+            self._execute(
+                "DELETE FROM auth_sessions "
+                "WHERE (revoked_at IS NOT NULL OR expires_at < UTC_TIMESTAMP()) "
+                "AND created_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 30 DAY)"
+            )
+        except Error:
+            pass
 
     def revoke_auth_session(self, token_hash: str) -> None:
         self._execute(

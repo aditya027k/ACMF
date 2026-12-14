@@ -13,7 +13,7 @@ from typing import Any
 from dotenv import load_dotenv
 
 from context_manager import identify_intent
-from security import get_logger, sanitize_log_text
+from security import get_logger, is_placeholder_value, sanitize_log_text
 
 
 _LOGGER = get_logger("acmf.llm_client")
@@ -21,12 +21,25 @@ DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 DEFAULT_MODEL = "gemini-2.5-flash"
 
 
+def _int_env(name: str, default: int, minimum: int, maximum: int) -> int:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        parsed = int(raw)
+    except ValueError:
+        return default
+    return max(minimum, min(maximum, parsed))
+
+
 def _load_settings() -> tuple[str, str, str]:
     load_dotenv(Path(__file__).resolve().parent / ".env", override=False)
+    raw_key = os.getenv("LLM_API_KEY", "").strip()
+    api_key = "" if is_placeholder_value(raw_key) else raw_key
     return (
-        os.getenv("LLM_API_KEY", "").strip(),
-        os.getenv("LLM_BASE_URL", DEFAULT_BASE_URL).strip().rstrip("/"),
-        os.getenv("LLM_MODEL", DEFAULT_MODEL).strip(),
+        api_key,
+        os.getenv("LLM_BASE_URL", DEFAULT_BASE_URL).strip().rstrip("/") or DEFAULT_BASE_URL.rstrip("/"),
+        os.getenv("LLM_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL,
     )
 
 
@@ -124,8 +137,9 @@ def _format_http_error(status: int, body: str, headers: Any) -> str:
 def _request_json(
     request: urllib.request.Request,
 ) -> tuple[dict[str, Any] | None, str | None, int | None]:
+    timeout_seconds = _int_env("LLM_TIMEOUT_SECONDS", default=20, minimum=5, maximum=60)
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
+        with urllib.request.urlopen(request, timeout=timeout_seconds) as response:
             status = int(response.getcode())
             raw_body = response.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
@@ -275,6 +289,7 @@ def generate_response_with_metadata(
             {"role": "user", "content": query},
         ],
         "temperature": 0.3,
+        "max_tokens": _int_env("LLM_MAX_TOKENS", default=1024, minimum=64, maximum=8192),
     }
 
     request = _authorized_request(api_key, base_url, "chat/completions", "POST", payload)

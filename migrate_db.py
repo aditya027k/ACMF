@@ -7,6 +7,7 @@ import sys
 
 from auth_service import AuthService
 from database import Database
+from security import evaluate_production_gates
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -14,6 +15,11 @@ def main(argv: list[str] | None = None) -> int:
         description="ACMF MySQL migration and college access management CLI."
     )
     parser.add_argument("--status", action="store_true", help="Show applied migrations.")
+    parser.add_argument(
+        "--check-prod",
+        action="store_true",
+        help="Validate production readiness and security gates without printing secrets.",
+    )
     parser.add_argument(
         "--rollback-auth",
         action="store_true",
@@ -41,6 +47,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--confirm", action="store_true", help="Confirm rollback or legacy transfer.")
 
     args = parser.parse_args(argv)
+
+    if args.check_prod:
+        gates = evaluate_production_gates()
+        failed_critical = False
+        for gate in gates:
+            status = "PASS" if gate["ok"] else ("FAIL" if gate["critical"] else "WARN")
+            print(f"[{status}] {gate['name']}: {gate['message']}")
+            if not gate["ok"] and gate["critical"]:
+                failed_critical = True
+        return 1 if failed_critical else 0
+
     db = Database.from_environment()
 
     if args.rollback_auth:
@@ -51,7 +68,9 @@ def main(argv: list[str] | None = None) -> int:
         print("Auth extension tables rolled back safely; existing users, chats, and memories preserved.")
         return 0
 
+    db.wait_until_ready()
     db.initialize()
+    db.prune_expired_security_records()
 
     if args.status:
         rows = db.get_migration_status()

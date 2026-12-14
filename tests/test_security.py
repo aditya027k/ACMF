@@ -3,8 +3,10 @@ import unittest
 
 from security import (
     RedactingFilter,
+    evaluate_production_gates,
     generate_pkce_pair,
     hash_password,
+    is_placeholder_value,
     sanitize_log_text,
     sign_value,
     validate_email,
@@ -67,6 +69,43 @@ class SecurityTests(unittest.TestCase):
         record = logging.LogRecord("acmf", logging.INFO, __file__, 1, "Failed with %s", (raw,), None)
         self.assertTrue(RedactingFilter().filter(record))
         self.assertNotIn("MySecretPassword1", record.getMessage())
+
+    def test_production_gates_and_placeholder_detection(self) -> None:
+        self.assertTrue(is_placeholder_value(""))
+        self.assertTrue(is_placeholder_value("<REPLACE_WITH_KEY>"))
+        self.assertTrue(is_placeholder_value("replace-with-32-byte-random-secret"))
+        self.assertFalse(is_placeholder_value("A_Real_32_Char_Plus_Random_Secret_Value_123"))
+
+        bad_gates = evaluate_production_gates(
+            {
+                "APP_ENV": "production",
+                "APP_SESSION_SECRET": "replace-with-32-byte-random-secret",
+                "MYSQL_PASSWORD": "<REPLACE_WITH_MYSQL_PASSWORD>",
+                "APP_BASE_URL": "http://localhost:8501",
+                "AUTH_PROVIDER": "supabase",
+                "SUPABASE_URL": "<REPLACE_WITH_URL>",
+                "SUPABASE_ANON_KEY": "",
+                "GOOGLE_OAUTH_ENABLED": "true",
+            }
+        )
+        self.assertTrue(any(not g["ok"] and g["critical"] for g in bad_gates))
+        self.assertNotIn("replace-with-32-byte", repr(bad_gates))
+
+        good_gates = evaluate_production_gates(
+            {
+                "APP_ENV": "production",
+                "APP_SESSION_SECRET": "0123456789abcdef0123456789abcdef0123",
+                "MYSQL_PASSWORD": "strong-db-password",
+                "APP_BASE_URL": "https://acmf.up.railway.app",
+                "AUTH_PROVIDER": "supabase",
+                "SUPABASE_URL": "https://proj.supabase.co",
+                "SUPABASE_ANON_KEY": "sb_publishable_real_anon_key",
+                "GOOGLE_OAUTH_ENABLED": "true",
+            }
+        )
+        self.assertTrue(all(g["ok"] for g in good_gates))
+        self.assertNotIn("strong-db-password", repr(good_gates))
+        self.assertNotIn("sb_publishable_real_anon_key", repr(good_gates))
 
 
 if __name__ == "__main__":

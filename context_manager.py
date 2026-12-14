@@ -7,6 +7,7 @@ import math
 import re
 from collections import Counter
 from datetime import datetime, timezone
+from functools import lru_cache
 from typing import Any, Iterable
 
 
@@ -212,15 +213,28 @@ def is_useful_memory(text: str) -> bool:
     return bool(extract_memories(text))
 
 
+@lru_cache(maxsize=4096)
+def _hash_token_bucket(token: str) -> tuple[int, float]:
+    """Cache deterministic bucket index and sign per token to minimize CPU overhead."""
+    digest = hashlib.blake2b(token.encode("utf-8"), digest_size=8).digest()
+    value = int.from_bytes(digest, "big")
+    return value % _VECTOR_SIZE, (1.0 if value & 1 else -1.0)
+
+
+def _embedding_from_tokens(tokens: list[str]) -> tuple[list[float], float]:
+    """Create a deterministic signed feature-hash embedding and its L2 norm."""
+    vector = [0.0] * _VECTOR_SIZE
+    counts = Counter(tokens)
+    for token, count in counts.items():
+        bucket, sign = _hash_token_bucket(token)
+        vector[bucket] += sign * (1.0 + math.log(count))
+    norm = math.sqrt(sum(value * value for value in vector))
+    return vector, norm
+
+
 def _embedding(text: str) -> list[float]:
     """Create a deterministic signed feature-hash embedding without model downloads."""
-    vector = [0.0] * _VECTOR_SIZE
-    counts = Counter(tokenize(text))
-    for token, count in counts.items():
-        digest = hashlib.blake2b(token.encode("utf-8"), digest_size=8).digest()
-        value = int.from_bytes(digest, "big")
-        vector[value % _VECTOR_SIZE] += (1.0 if value & 1 else -1.0) * (1 + math.log(count))
-    return vector
+    return _embedding_from_tokens(tokenize(text))[0]
 
 
 def _cosine(left: list[float], right: list[float]) -> float:
@@ -231,15 +245,35 @@ def _cosine(left: list[float], right: list[float]) -> float:
     return max(0.0, sum(a * b for a, b in zip(left, right)) / (left_norm * right_norm))
 
 
-def relevance_score(query: str, content: str) -> float:
-    """Blend hashed-vector cosine similarity with direct term coverage."""
-    query_tokens = set(tokenize(query))
-    memory_tokens = set(tokenize(content))
-    if not query_tokens or not memory_tokens:
+def _build_query_profile(query: str) -> tuple[set[str], list[float], float]:
+    tokens = tokenize(query)
+    vector, norm = _embedding_from_tokens(tokens)
+    return set(tokens), vector, norm
+
+
+def _relevance_with_profile(
+    query_profile: tuple[set[str], list[float], float], content: str
+) -> float:
+    query_tokens, query_vec, query_norm = query_profile
+    if not query_tokens or not query_norm:
+        return 0.0
+    memory_token_list = tokenize(content)
+    memory_tokens = set(memory_token_list)
+    if not memory_tokens:
         return 0.0
     overlap = len(query_tokens & memory_tokens) / len(query_tokens)
-    embedding_similarity = _cosine(_embedding(query), _embedding(content))
+    memory_vec, memory_norm = _embedding_from_tokens(memory_token_list)
+    if not memory_norm:
+        embedding_similarity = 0.0
+    else:
+        dot = sum(a * b for a, b in zip(query_vec, memory_vec))
+        embedding_similarity = max(0.0, dot / (query_norm * memory_norm))
     return min(1.0, 0.65 * overlap + 0.35 * embedding_similarity)
+
+
+def relevance_score(query: str, content: str) -> float:
+    """Blend hashed-vector cosine similarity with direct term coverage."""
+    return _relevance_with_profile(_build_query_profile(query), content)
 
 
 def estimate_tokens(text: str) -> int:
@@ -358,6 +392,8 @@ def select_context(
                 "conversation",
             ))
 
+    query_profile = _build_query_profile(query)
+
     for original, source in candidates:
         memory = dict(original)
         content = str(memory.get("content", "")).strip()
@@ -383,7 +419,7 @@ def select_context(
             })
             continue
 
-        relevance = relevance_score(query, content)
+        relevance = _relevance_with_profile(query_profile, content)
         if query_pins and any(pin in query_pins for pin in memory_pins):
             relevance = max(relevance, 1.0)
         if source == "conversation" and is_follow_up:
@@ -474,12 +510,13 @@ def evaluate_context(
     adaptive_prompt_tokens = estimate_tokens(adaptive_prompt_text)
     full_history_prompt_tokens = estimate_tokens(full_history_prompt_text)
 
+    query_profile = _build_query_profile(query)
     adaptive_relevance = (
-        sum(relevance_score(query, str(item.get("content", ""))) for item in selected) / len(selected)
+        sum(_relevance_with_profile(query_profile, str(item.get("content", ""))) for item in selected) / len(selected)
         if selected else 0.0
     )
     history_relevance = (
-        sum(relevance_score(query, str(item.get("content", ""))) for item in history) / len(history)
+        sum(_relevance_with_profile(query_profile, str(item.get("content", ""))) for item in history) / len(history)
         if history else 0.0
     )
 

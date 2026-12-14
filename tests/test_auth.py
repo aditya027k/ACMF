@@ -181,7 +181,7 @@ class AuthTests(unittest.TestCase):
             "error_code": "invalid_credentials",
             "msg": "Invalid login credentials",
         }
-        with patch("auth_client.requests.request", return_value=mock_resp):
+        with patch.object(client._http, "request", return_value=mock_resp):
             with self.assertRaises(AuthClientError) as ctx:
                 client.sign_in_with_password("user@college.edu", "bad")
         self.assertEqual(str(ctx.exception), "Invalid email or password.")
